@@ -1,0 +1,11 @@
+# Writes cases for the vector test, with the results that the Rust crate gives.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+wyhash = "=0.6.0"
+rand_core = "=0.9.3"

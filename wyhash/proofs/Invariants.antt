@@ -1,0 +1,31 @@
+-- Copyright 2026 The wyhash-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the loops keep.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.wyhash.crate.given use functions-wyhash_core-given, traits-impl-WyRng-fill_bytes-given
+from Rattle.wyhash.specs use blocks, fill, rng_value, steps
+from native.List use drop, length
+from std.List use ◌++◌
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+
+abbrev pub functions-wyhash_core {𝓁} : functions-wyhash_core-given {𝓁, _}
+functions-wyhash_core = record {
+  loop-at = λ now.
+    (now.at % 32 ≡ 0) × (now.at ≤ now.len) × (now.len ≡ length now.bytes.now)
+    × (now.seed ≡ blocks (now.at / 32) now.bytes.now now.args.seed);
+  loop-at-measure = λ now. now.len - now.at;
+}
+
+abbrev pub traits-impl-WyRng-fill_bytes {𝓁} : traits-impl-WyRng-fill_bytes-given {𝓁, _}
+traits-impl-WyRng-fill_bytes = record {
+  loop-i = λ now.
+    (now.i % 8 ≡ 0) × (now.i ≤ now.n) × (now.n ≡ length now.args.dest.old)
+    × (now.dest.old ≡ fill now.i now.args.self.old ++ drop now.i now.args.dest.old)
+    × (now.self.old ≡ steps (now.i / 8) now.args.self.old);
+  loop-i-measure = λ now. now.n - now.i;
+}

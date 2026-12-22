@@ -1,0 +1,166 @@
+-- Copyright 2026 The wyhash-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- wyhash version 1, as the Rust crate wyhash 0.6.0 computes it without the feature `mum32bit`.
+--
+-- Wang Yi's wyhash has no standard. The version here is the first one, which the crate keeps as its default, and this
+-- definition follows the crate's `src/v1/functions.rs`: the folded multiply, how bytes are read, the blocks of 32
+-- bytes and the rest, and the random number generator. It says what number comes out, and nothing on how good the
+-- hash or the random numbers are.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.core.specs.Traits.Hash use Digest, State
+from native.Bool use eqb
+from native.List use drop, get_or, length, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+
+-- ---- Numbers
+
+-- The six primes of wyhash version 1
+abbrev pub p0 : ℕ
+p0 = 0xa0761d6478bd642f
+
+abbrev pub p1 : ℕ
+p1 = 0xe7037ed1a0b428db
+
+abbrev pub p2 : ℕ
+p2 = 0x8ebc6af09c88c6e3
+
+abbrev pub p3 : ℕ
+p3 = 0x589965cc75374cc3
+
+abbrev pub p4 : ℕ
+p4 = 0x1d8e4e27c47d124f
+
+abbrev pub p5 : ℕ
+p5 = 0xeb44accab455d165
+
+-- `wymum`: the product of two words has 128 bits, and its halves are joined by xor.
+unfoldable pub mum : (a b : ℕ) → ℕ
+mum a b = bit_xor (a * b % 2 ^ 64) (a * b / 2 ^ 64)
+
+-- ---- Reading bytes
+
+-- The number that `count` bytes make, from the byte `at` on, the lowest first
+abbrev pub word : (count at : ℕ) (bytes : List ℕ) → ℕ
+word count at bytes = of_little_endian (take count (drop at bytes))
+
+-- `read64_swapped`: the 4 bytes from `at` on above the 4 after them
+abbrev pub swapped : (at : ℕ) (bytes : List ℕ) → ℕ
+swapped at bytes = word 4 at bytes * 2 ^ 32 + word 4 (at + 4) bytes
+
+-- `read_rest`: the `n` bytes from `at` on, for n from 1 to 8, in the crate's own order
+abbrev pub rest : (at n : ℕ) (bytes : List ℕ) → ℕ
+rest at n bytes =
+    let b = λ (k : ℕ). word 1 (at + k) bytes in
+    cond (eqb n 1) (b 0) (
+    cond (eqb n 2) (b 1 * 2 ^ 8 + b 0) (
+    cond (eqb n 3) (b 1 * 2 ^ 16 + b 0 * 2 ^ 8 + b 2) (
+    cond (eqb n 4) (word 4 at bytes) (
+    cond (eqb n 5) (word 4 at bytes * 2 ^ 8 + b 4) (
+    cond (eqb n 6) (word 4 at bytes * 2 ^ 16 + b 5 * 2 ^ 8 + b 4) (
+    cond (eqb n 7) (word 4 at bytes * 2 ^ 24 + b 5 * 2 ^ 16 + b 4 * 2 ^ 8 + b 6) (
+    swapped at bytes)))))))
+
+-- ---- The hash
+
+-- One block of 32 bytes, from `at` on
+abbrev pub block : (at : ℕ) (bytes : List ℕ) (seed : ℕ) → ℕ
+block at bytes seed =
+    mum (bit_xor seed p0)
+      (bit_xor (mum (bit_xor (word 8 at bytes) p1) (bit_xor (word 8 (at + 8) bytes) p2))
+        (mum (bit_xor (word 8 (at + 16) bytes) p3) (bit_xor (word 8 (at + 24) bytes) p4)))
+
+-- The seed after the first `n` blocks
+unfoldable pub blocks : (n : ℕ) (bytes : List ℕ) (seed : ℕ) → ℕ
+blocks zero bytes seed = seed
+blocks (suc n) bytes seed = block (32 * n) bytes (blocks n bytes seed)
+
+-- The `left` bytes after the blocks, from `start` on, for `left` from 1 to 31
+abbrev pub tail : (start left : ℕ) (bytes : List ℕ) (seed : ℕ) → ℕ
+tail start left bytes seed =
+    let k = (left - 1) / 8 in
+    let first = mum (bit_xor (swapped start bytes) seed) (bit_xor (swapped (start + 8) bytes) p2) in
+    cond (eqb k 0) (mum seed (bit_xor (rest start left bytes) p1)) (
+    cond (eqb k 1) (mum (bit_xor (swapped start bytes) seed) (bit_xor (rest (start + 8) (left - 8) bytes) p2)) (
+    cond (eqb k 2) (bit_xor first (mum seed (bit_xor (rest (start + 16) (left - 16) bytes) p3)))
+      (bit_xor first (mum (bit_xor (swapped (start + 16) bytes) seed) (bit_xor (rest (start + 24) (left - 24) bytes) p4)))))
+
+-- `wyhash_core`: the blocks, then the seed xor p0, then the rest
+abbrev pub core : (bytes : List ℕ) (seed : ℕ) → ℕ
+core bytes seed =
+    let len = length bytes in
+    let mixed = bit_xor (blocks (len / 32) bytes seed) p0 in
+    cond (eqb (len % 32) 0) mixed (tail (len / 32 * 32) (len % 32) bytes mixed)
+
+-- `wyhash_finish`
+abbrev pub finish : (length seed : ℕ) → ℕ
+finish length seed = mum seed (bit_xor length p5)
+
+-- `wyhash`: the hash of a byte string with a seed
+abbrev pub wyhash : (bytes : List ℕ) (seed : ℕ) → ℕ
+wyhash bytes seed = finish (length bytes) (core bytes seed)
+
+-- ---- The hasher
+
+-- What a `WyHash` holds: the seed so far, and the number of bytes written, as a word
+pub record Hasher : Type 0 where
+  pub h : ℕ
+  pub size : ℕ
+
+abbrev pub hasher : (h size : ℕ) → Hasher
+hasher h size = record { h = h; size = size }
+
+-- `write`: an empty slice only changes the seed. Each write goes on from the seed of the one before, so two slices one
+-- after the other don't give the hash of both in one.
+abbrev pub write : (bytes : List ℕ) → Hasher → Hasher
+write bytes it =
+    cond (eqb (length bytes) 0) (hasher (bit_xor it.h p0) it.size)
+      (hasher (core bytes it.h) ((it.size + length bytes) % 2 ^ 64))
+
+-- `finish` of a hasher
+abbrev pub digest_of : Hasher → ℕ
+digest_of it = finish it.size it.h
+
+-- The hasher as one number, for `std::hash::Hasher`: the seed in the low word, and the size above it
+abbrev pub pack : Hasher → ℕ
+pack it = it.h + 2 ^ 64 * it.size
+
+abbrev pub unpack : ℕ → Hasher
+unpack word = hasher (word % 2 ^ 64) (word / 2 ^ 64)
+
+abbrev pub state : Hasher → State
+state it = record { word = pack it; step = λ bytes word. pack (write bytes (unpack word)) }
+
+abbrev pub digest : Digest
+digest it = some (digest_of (unpack it.word))
+
+-- ---- The random number generator
+
+-- `wyrng` adds p0 to the seed, and gives the folded multiply of the new seed xor p1 and the new seed.
+abbrev pub rng_step : ℕ → ℕ
+rng_step seed = (seed + p0) % 2 ^ 64
+
+abbrev pub rng_value : ℕ → ℕ
+rng_value seed = mum (bit_xor (rng_step seed) p1) (rng_step seed)
+
+-- The seed after `n` numbers
+unfoldable pub steps : (n seed : ℕ) → ℕ
+steps zero seed = seed
+steps (suc n) seed = rng_step (steps n seed)
+
+-- `fill_bytes`: byte `i` is byte `i % 8` of number `i / 8`, the lowest first. A last number that fills only part of
+-- the slice is used in part.
+abbrev pub fill_byte : (seed i : ℕ) → ℕ
+fill_byte seed i = get_or (little_endian 8 (rng_value (steps (i / 8) seed))) (i % 8) 0
+
+unfoldable pub fill : (n seed : ℕ) → List ℕ
+fill zero seed = []
+fill (suc n) seed = fill n seed ++ [ fill_byte seed n ]
+
+-- `old` with `new` written over it from `at` on
+abbrev pub paste : (at : ℕ) (old new : List ℕ) → List ℕ
+paste at old new = take at old ++ (new ++ drop (at + length new) old)

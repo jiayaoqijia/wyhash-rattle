@@ -1,0 +1,140 @@
+-- Copyright 2026 The wyhash-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Pieces
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wyhash.crate.needs use
+    functions-byte-returns-goal, functions-wymum-returns-goal, functions-wyhash_core-loop-at-init-goal,
+    functions-wyhash_core-loop-at-preserved-goal, traits-impl-WyRng-fill_bytes-loop-i-init-goal,
+    traits-impl-WyRng-fill_bytes-loop-i-preserved-goal, traits-impl-WyRng-fill_bytes-returns-goal,
+    traits-impl-WyRng-next_u32-returns-goal, traits-put-returns-goal
+from Rattle.wyhash.crate.proofs.Pieces use
+    block-more, blocks-zero, fill-paste, fill-start, fill-whole, halves, one_byte, put-is, steps-next,
+    steps-start
+from Rattle.wyhash.specs use fill, rng_step, rng_value, steps
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use drop, get_or, get_or-take, length, length-take_of_le, take
+from std.List use ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- ---- Words
+
+pub functions-wymum-returns {𝓁} : functions-wymum-returns-goal {𝓁}
+functions-wymum-returns known =
+    halves known.args.a known.args.b known.carrying_mul-low.result.0 known.carrying_mul-low.result.1
+      known.carrying_mul-low.range-field-0 known.carrying_mul-low.ensures.value
+
+pub functions-byte-returns {𝓁} : functions-byte-returns-goal {𝓁}
+functions-byte-returns known =
+    (one_byte known.args.bytes.now known.args.at known.element-bytes.value known.element-bytes.is,
+      known.ranges-bytes.value)
+
+-- ---- The blocks
+
+pub functions-wyhash_core-loop-at-init {𝓁} : functions-wyhash_core-loop-at-init-goal {𝓁}
+functions-wyhash_core-loop-at-init known =
+    (refl, omega, known.len-len.ensures.value, blocks-zero known.args.bytes.now known.args.seed)
+
+pub functions-wyhash_core-loop-at-preserved {𝓁} : functions-wyhash_core-loop-at-preserved-goal {𝓁}
+functions-wyhash_core-loop-at-preserved known =
+    let inv = known.loop-at.invariant in
+    ( omega (inv.0, known.at.is),
+      omega (known.at.is, known.loop-at-test.is),
+      inv.2,
+      block-more known.args.bytes.now known.args.seed known.loop-at.at known.at.result known.loop-at.seed
+        known.block-seed.result inv.0 known.at.is inv.3 known.block-seed.ensures.value )
+
+-- ---- The random numbers
+
+pub traits-impl-WyRng-next_u32-returns {𝓁} : traits-impl-WyRng-next_u32-returns-goal {𝓁}
+traits-impl-WyRng-next_u32-returns known =
+    let is = known.wyrng.ensures.value in
+    ( known.end-self ∙ is.0 ∙ ap rng_step (sym known.fields_of-self.is),
+      bit_and-two-pow-sub-one 32 known.wyrng.result
+      ∙ ap (λ x. x % 2 ^ 32) (is.1 ∙ ap rng_value (sym known.fields_of-self.is)) )
+
+pub traits-put-returns {𝓁} : traits-put-returns-goal {𝓁}
+traits-put-returns known =
+    known.end-target
+    ∙ put-is known.args.target.old known.args.source.now known.borrow-split_at_mut.new
+        known.split_at_mut.result.0.old known.split_at_mut.result.0.new
+        known.split_at_mut.result.1.old known.split_at_mut.result.1.new
+        known.split_at_mut-2.result.0.new known.split_at_mut-2.result.1.old
+        known.split_at_mut-2.result.1.new known.args.at known.len.result known.len.ensures.value
+        known.split_at_mut.ensures.front known.split_at_mut.ensures.rest
+        known.split_at_mut.ensures.writes_back known.end-value-2.0 known.split_at_mut-2.ensures.rest
+        (known.end-value-2.1.0 ∙ known.split_at_mut-2.ensures.writes_back)
+        (known.end-value.0 ∙ known.copy_from_slice.ensures.value) known.end-value.1.0
+
+pub traits-impl-WyRng-fill_bytes-loop-i-init {𝓁} : traits-impl-WyRng-fill_bytes-loop-i-init-goal {𝓁}
+traits-impl-WyRng-fill_bytes-loop-i-init known =
+    ( omega,
+      omega,
+      known.len-n.ensures.value,
+      fill-start known.args.self.old known.args.dest.old,
+      steps-start known.args.self.old )
+
+pub traits-impl-WyRng-fill_bytes-loop-i-preserved {𝓁} : traits-impl-WyRng-fill_bytes-loop-i-preserved-goal {𝓁}
+traits-impl-WyRng-fill_bytes-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i : ℕ = known.loop-i.i in
+    let seed : ℕ = known.args.self.old in
+    let bytes = known.to_le_bytes-bytes.ensures.value in
+    let next : known.i.result / 8 ≡ suc (i / 8) = omega (known.i.is, inv.0) in
+    ( omega (known.i.is, inv.0),
+      omega (known.i.is, known.loop-i-test.is),
+      inv.2,
+      known.put.ensures.value
+      ∙ fill-paste seed i 8 known.next_u64.result known.args.dest.old known.loop-i.dest known.to_le_bytes-bytes.result
+          inv.0 omega (omega (known.loop-i-test.is, inv.2)) known.to_le_bytes-bytes.range-length
+          (λ j lt. ap (λ l. get_or l j 0) bytes)
+          (known.next_u64.ensures.value.1 ∙ ap rng_value inv.4) inv.3
+      ∙ ap (λ k. fill k seed ++ drop k known.args.dest.old) (sym known.i.is),
+      known.next_u64.ensures.value.0 ∙ ap rng_step inv.4 ∙ sym (steps-next (i / 8) seed)
+      ∙ ap (λ k. steps k seed) (sym next) )
+
+pub traits-impl-WyRng-fill_bytes-returns {𝓁} : traits-impl-WyRng-fill_bytes-returns-goal {𝓁}
+traits-impl-WyRng-fill_bytes-returns known =
+    let inv = known.loop-i.invariant in
+    let i : ℕ = known.loop-i.i in
+    let n : ℕ = known.len-n.result in
+    let seed : ℕ = known.args.self.old in
+    let old = known.args.dest.old in
+    let at_end : (known.args.dest.new ≡ fill n seed ++ drop n old) × (known.args.self.new ≡ steps ((n + 7) / 8) seed) =
+      elim known.if-i-n.branch [
+        | inl way ↦
+          let bytes = way.to_le_bytes-bytes-then-i-n.ensures.value in
+          let w : ℕ = way.next_u64-then-i-n.result in
+          let front = way.split_at.ensures.front in
+          let size : length way.split_at.result.0.now ≡ n - i =
+            ap length front ∙ length-take_of_le (n - i) way.to_le_bytes-bytes-then-i-n.result
+              (omega (way.to_le_bytes-bytes-then-i-n.range-length, known.loop-i-test.is)) in
+          let whole : i + (n - i) ≡ n = omega way.if-i-n.is in
+          let more : (n + 7) / 8 ≡ suc (i / 8) = omega (way.if-i-n.is, known.loop-i-test.is, inv.0) in
+          ( known.end-dest ∙ way.dest-is ∙ way.put-then-i-n.ensures.value
+            ∙ fill-paste seed i (n - i) w old known.loop-i.dest way.split_at.result.0.now
+                inv.0 (omega known.loop-i-test.is) (omega (inv.2, way.if-i-n.is)) size
+                (λ j lt. ap (λ l. get_or l j 0) front
+                  ∙ get_or-take (n - i) way.to_le_bytes-bytes-then-i-n.result j 0 lt
+                  ∙ ap (λ l. get_or l j 0) bytes)
+                (way.next_u64-then-i-n.ensures.value.1 ∙ ap rng_value inv.4) inv.3
+            ∙ ap (λ k. fill k seed ++ drop k old) whole,
+            way.next_u64-then-i-n.ensures.value.0 ∙ ap rng_step inv.4 ∙ sym (steps-next (i / 8) seed)
+            ∙ ap (λ k. steps k seed) (sym more) )
+        | inr way ↦
+          let same : i ≡ n = omega (way.if-i-n.is, inv.1) in
+          let more : (n + 7) / 8 ≡ i / 8 = omega (same, inv.0) in
+          ( known.end-dest ∙ way.dest-is ∙ inv.3 ∙ ap (λ k. fill k seed ++ drop k old) same,
+            way.end-self ∙ inv.4 ∙ ap (λ k. steps k seed) (sym more) )
+      ] in
+    ( fill-whole seed n old known.args.dest.new inv.2 at_end.0 ∙ ap (λ k. fill k seed) inv.2,
+      at_end.1 ∙ ap (λ k. steps ((k + 7) / 8) seed) inv.2 )

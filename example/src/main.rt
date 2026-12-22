@@ -1,0 +1,66 @@
+// Copyright 2026 The wyhash-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Hashes a key, hashes a record in two writes, draws random numbers, and proves what each result is.
+
+#![targets("x86_64-linux")]
+
+use wyhash::{wyhash, wyrng, WyHash, WyRng};
+
+ghost { from Rattle.wyhash.specs use digest_of, hasher, rng_step, rng_value, write, wyhash as wy };
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian };
+
+/// The hash of a key with a seed, as the definition gives it.
+#[total]
+pub fn fingerprint(seed: u64, key: &[u8]) -> u64
+    ensures { result ≡ wy key.now seed }
+{
+    wyhash(key, seed)
+}
+
+/// A record of a name and a number, in two writes. The contract says that the second write goes on from the first.
+#[total]
+pub fn of_record(seed: u64, name: &[u8], id: u64) -> u64
+    ensures { result ≡ digest_of (write (little_endian 8 id) (write name.now (hasher seed 0))) }
+{
+    let mut hasher = WyHash::with_seed(seed);
+    hasher.write(name);
+    hasher.write(&id.to_le_bytes());
+    hasher.finish()
+}
+
+/// Two numbers from a seed, and the seed after them.
+#[total]
+pub fn two_numbers(seed: &mut u64) -> (u64, u64)
+    ensures {
+        (result.0 ≡ rng_value seed.old) × (result.1 ≡ rng_value (rng_step seed.old))
+        × (seed.new ≡ rng_step (rng_step seed.old))
+    }
+{
+    let a = wyrng(seed);
+    let b = wyrng(seed);
+    (a, b)
+}
+
+#[unconfined]
+fn main() {
+    // The lines at the top of README.md
+    assert!(fingerprint(3, &[0, 1, 2]) == 0xb0f9_4152_0b1a_d95d);
+    let mut seed = 1;
+    assert!(wyrng(&mut seed) == 0xcdef_1695_e1f8_ed2c);
+    assert!(seed == 0xa076_1d64_78bd_6430);
+    let mut hasher = WyHash::with_seed(3);
+    hasher.write(&[0, 1, 2]);
+    assert!(hasher.finish() == 0xb0f9_4152_0b1a_d95d);
+
+    println!("the hash of \"lamp\" with the seed 7 is {:016x}", fingerprint(7, b"lamp"));
+    println!("the record (\"lamp\", 42) hashes to {:016x}", of_record(7, b"lamp", 42));
+    let mut s = 2026;
+    let (a, b) = two_numbers(&mut s);
+    println!("two numbers from the seed 2026: {:016x} {:016x}", a, b);
+    let mut rng = WyRng::seed_from_u64(2026);
+    let mut bytes = [0u8; 12];
+    rng.fill_bytes(&mut bytes);
+    assert!(bytes[0] as u64 == a & 0xff);
+    println!("and twelve bytes: {:?}", bytes);
+}

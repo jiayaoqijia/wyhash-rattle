@@ -1,0 +1,158 @@
+-- Copyright 2026 The wyhash-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Steps on plain variables, which the answers in `Lib.antt` cite.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.wyhash.specs use block, blocks, fill, fill_byte, paste, mum, rng_step, rng_value, steps, word
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use
+    drop, drop-drop, drop_of_length-le, elements, ext_get_or, get_elem?, get_or, get_or-take, length, length-take_of_le, lengths,
+    set, take
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Words
+
+-- The halves of a product of less than 2 ^ 128
+pub halves : (x y low high : ℕ)
+    → low < 2 ^ 64
+    → low + high * 2 ^ 64 ≡ x * y + 0
+    → bit_xor low high ≡ mum x y
+unfolding mum
+halves x y low high small is =
+    let is_low : low ≡ x * y % 2 ^ 64 = omega (small, is) in
+    let is_high : high ≡ x * y / 2 ^ 64 = omega (small, is) in
+    λ i. bit_xor (is_low i) (is_high i)
+
+-- One byte as a word
+pub one_byte : (bytes : List ℕ) (at x : ℕ) → get_elem? bytes at ≡ some x → x ≡ word 1 at bytes
+one_byte [] at x found = grind
+one_byte (b ∷ rest) zero x found = grind
+one_byte (b ∷ rest) (suc at) x found = one_byte rest at x found
+
+-- ---- Blocks
+
+pub blocks-zero : (bytes : List ℕ) (seed : ℕ) → seed ≡ blocks 0 bytes seed
+unfolding blocks
+blocks-zero bytes seed = refl
+
+blocks-next : (n : ℕ) (bytes : List ℕ) (seed : ℕ) → blocks (suc n) bytes seed ≡ block (32 * n) bytes (blocks n bytes seed)
+unfolding blocks
+blocks-next n bytes seed = refl
+
+-- One more block of the loop in `wyhash_core`
+pub block-more : (bytes : List ℕ) (seed at at' s r : ℕ)
+    → at % 32 ≡ 0
+    → at' ≡ at + 32
+    → s ≡ blocks (at / 32) bytes seed
+    → r ≡ block at bytes s
+    → r ≡ blocks (at' / 32) bytes seed
+block-more bytes seed at at' s r aligned next is_s is_r =
+    let k : at' / 32 ≡ suc (at / 32) = omega (aligned, next) in
+    let m : 32 * (at / 32) ≡ at = omega aligned in
+    is_r
+    ∙ ap (λ x. block at bytes x) is_s
+    ∙ ap (λ a. block a bytes (blocks (at / 32) bytes seed)) (sym m)
+    ∙ sym (blocks-next (at / 32) bytes seed)
+    ∙ ap (λ n. blocks n bytes seed) (sym k)
+
+-- ---- Filling a slice
+
+pub fill-start : (seed : ℕ) (old : List ℕ) → old ≡ fill 0 seed ++ drop 0 old
+unfolding fill
+fill-start seed old = refl
+
+pub steps-start : (seed : ℕ) → seed ≡ steps (0 / 8) seed
+unfolding steps
+steps-start seed = refl
+
+pub steps-next : (n seed : ℕ) → steps (suc n) seed ≡ rng_step (steps n seed)
+unfolding steps
+steps-next n seed = refl
+
+fill-length : (n seed : ℕ) → length (fill n seed) ≡ n
+unfolding fill
+fill-length zero seed = refl
+fill-length (suc n) seed = grind (lengths, fill-length n seed)
+
+fill-next : (n seed : ℕ) → fill (suc n) seed ≡ fill n seed ++ [ fill_byte seed n ]
+unfolding fill
+fill-next n seed = refl
+
+-- Byte `k` of the bytes so far
+fill-at : (n seed k : ℕ) → k < n → get_or (fill n seed) k 0 ≡ fill_byte seed k
+unfolding fill
+fill-at zero seed k lt = absurd omega
+fill-at (suc n) seed k lt =
+    let size : length (fill n seed) ≡ n = fill-length n seed in
+    let cases : (k < n) ⊎ (k ≡ n) = omega in
+    elim cases [
+      | inl a ↦ grind (elements, lengths, size, fill-at n seed k a)
+      | inr b ↦ grind (elements, lengths, size, b)
+    ]
+
+-- The bytes of the number for bytes `i` to `i + 7`, from `i` on
+pub byte-of : (seed i k w : ℕ) (new : List ℕ)
+    → i % 8 ≡ 0 → i ≤ k → k < i + 8
+    → w ≡ rng_value (steps (i / 8) seed)
+    → get_or new (k - i) 0 ≡ get_or (little_endian 8 w) (k - i) 0
+    → get_or new (k - i) 0 ≡ fill_byte seed k
+byte-of seed i k w new is_i low high is_w same =
+    let q : i / 8 ≡ k / 8 = omega (is_i, low, high) in
+    let r : k - i ≡ k % 8 = omega (is_i, low, high) in
+    same
+    ∙ ap (λ x. get_or (little_endian 8 x) (k - i) 0) is_w
+    ∙ ap (λ x. get_or (little_endian 8 (rng_value (steps x seed))) (k - i) 0) q
+    ∙ ap (λ y. get_or (little_endian 8 (rng_value (steps (k / 8) seed))) y 0) r
+
+-- Writing the bytes of one number, or of its first `m` bytes, moves the front on by `m`.
+pub fill-paste : (seed i m w : ℕ) (old d new : List ℕ)
+    → i % 8 ≡ 0
+    → m ≤ 8
+    → i + m ≤ length old
+    → length new ≡ m
+    → ((j : ℕ) → j < m → get_or new j 0 ≡ get_or (little_endian 8 w) j 0)
+    → w ≡ rng_value (steps (i / 8) seed)
+    → d ≡ fill i seed ++ drop i old
+    → paste i d new ≡ fill (i + m) seed ++ drop (i + m) old
+fill-paste seed i m w old d new is_i few fits size same is_w is_d =
+    let sz : length (fill i seed) ≡ i = fill-length i seed in
+    let sz2 : length (fill (i + m) seed) ≡ i + m = fill-length (i + m) seed in
+    ext_get_or 0 _ _ (grind (lengths, sz, sz2, is_d, size, fits))
+      (λ k lt.
+        let cases : (k < i) ⊎ (((i ≤ k) × (k < i + m)) ⊎ (i + m ≤ k)) = omega in
+        elim cases [
+          | inl a ↦
+            grind (elements, lengths, sz, sz2, is_d, size, fits, a, fill-at i seed k a,
+              fill-at (i + m) seed k (omega (a)))
+          | inr b ↦
+            elim b [
+              | inl c ↦
+                let byte : get_or new (k - i) 0 ≡ fill_byte seed k =
+                  byte-of seed i k w new is_i c.0 (omega (c.1, few)) is_w (same (k - i) (omega c.1)) in
+                grind (elements, lengths, sz, sz2, is_d, size, fits, c.0, c.1, byte,
+                  fill-at (i + m) seed k c.1)
+              | inr e ↦ grind (elements, lengths, sz, sz2, is_d, size, fits, e)
+            ]
+        ])
+
+-- The end of the bytes
+pub fill-whole : (seed n : ℕ) (old d : List ℕ)
+    → n ≡ length old
+    → d ≡ fill n seed ++ drop n old
+    → d ≡ fill n seed
+fill-whole seed n old d is_n is_d =
+    let empty : drop n old ≡ [] = drop_of_length-le old (omega is_n) in
+    is_d ∙ ap (λ l. fill n seed ++ l) empty ∙ append-nil (fill n seed)
+
+-- What two splits and a copy leave of a buffer. This is the lemma of sm3-rattle.
+pub put-is : (old source new a a2 b b2 c2 d d2 : List ℕ) (at size : ℕ) → size ≡ length source →
+    a ≡ take at old → b ≡ drop at old → new ≡ a2 ++ b2 → a2 ≡ a → d ≡ drop size b → b2 ≡ c2 ++ d2 →
+    c2 ≡ source → d2 ≡ d → new ≡ paste at old source
+put-is old source new a a2 b b2 c2 d d2 at size is_size is_a is_b is_new is_a2 is_d is_b2 is_c2 is_d2 =
+    let rest : drop size b ≡ drop (at + length source) old =
+      ap (drop size) is_b ∙ drop-drop size at old ∙ ap (λ n. drop (at + n) old) is_size in cc

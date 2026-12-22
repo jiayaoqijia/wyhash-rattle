@@ -1,0 +1,215 @@
+// Copyright 2026 The wyhash-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The hasher, its builder, and the random number generator of wyhash version 1.
+
+use crate::functions::{read64, wyhash_core, wyhash_finish, wyrng, P0};
+use std::hash::{BuildHasher, Hasher};
+use std::marker::Model;
+
+/// Writes `source` into `target` from `at` on.
+#[inline(always)]
+fn put(target: &mut [u8], at: usize, source: &[u8])
+    requires { at + length source.now ≤ length target.old }
+    ensures { target.new ≡ specs.paste at target.old source.now }
+{
+    target.split_at_mut(at).1.split_at_mut(source.len()).0.copy_from_slice(source);
+}
+
+/// Makes hashers that start from one seed.
+#[derive(Clone, Copy)]
+pub struct WyHasherBuilder {
+    seed: u64,
+}
+
+impl Model for WyHasherBuilder {
+    ghost Value = { ℕ };
+    ghost WyHasherBuilder = { λ seed. seed };
+}
+
+impl WyHasherBuilder {
+    /// A builder whose hashers start from `seed`.
+    #[inline]
+    pub fn new(seed: u64) -> WyHasherBuilder
+        ensures { result ≡ seed }
+    {
+        WyHasherBuilder { seed }
+    }
+
+    /// A new hasher that starts from the seed.
+    #[inline]
+    pub fn build_hasher(&self) -> WyHash
+        ensures { result ≡ specs.hasher self.now 0 }
+    {
+        WyHash { h: self.seed, size: 0 }
+    }
+}
+
+impl Default for WyHasherBuilder {
+    ghost is_default = { λ it. it ≡ 0 };
+
+    #[inline]
+    fn default() -> WyHasherBuilder {
+        WyHasherBuilder::new(0)
+    }
+}
+
+impl BuildHasher for WyHasherBuilder {
+    type Hasher = WyHash;
+
+    #[inline]
+    fn build_hasher(&self) -> WyHash {
+        WyHasherBuilder::build_hasher(self)
+    }
+}
+
+/// A hasher. A contract sees it as `specs.Hasher`: the seed so far, and the number of bytes written.
+///
+/// Each write goes on from the seed of the one before, so writing two slices doesn't give the hash of both in one, and
+/// `write_u64` writes the 8 bytes of the number, the lowest first.
+#[derive(Clone, Copy)]
+pub struct WyHash {
+    h: u64,
+    size: u64,
+}
+
+impl Model for WyHash {
+    ghost Value = { specs.Hasher };
+    ghost WyHash = { λ h size. specs.hasher h size };
+}
+
+impl WyHash {
+    /// A hasher that starts from `seed`.
+    #[inline]
+    pub fn with_seed(seed: u64) -> WyHash
+        ensures { result ≡ specs.hasher seed 0 }
+    {
+        WyHash { h: seed, size: 0 }
+    }
+
+    /// The bytes go into the seed, and their number is added to the size.
+    #[inline]
+    pub fn write(&mut self, bytes: &[u8])
+        ensures { self.new ≡ specs.write bytes.now self.old }
+    {
+        if bytes.is_empty() {
+            self.h ^= P0;
+        } else {
+            self.h = wyhash_core(bytes, self.h);
+            self.size = self.size.wrapping_add(bytes.len() as u64);
+        }
+    }
+
+    /// The hash of what was written. The hasher can go on.
+    #[inline]
+    pub fn finish(&self) -> u64
+        ensures { result ≡ specs.digest_of self.now }
+    {
+        wyhash_finish(self.size, self.h)
+    }
+}
+
+impl Default for WyHash {
+    ghost is_default = { λ it. it ≡ specs.hasher 0 0 };
+
+    #[inline]
+    fn default() -> WyHash {
+        WyHash::with_seed(0)
+    }
+}
+
+/// `std::hash::Hasher` sees the hasher as `specs.state`, and so its contracts say what each write and `finish` give.
+impl Hasher for WyHash {
+    ghost state = { specs.state };
+    ghost digest = { specs.digest };
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        let h = self.h;
+        let size = self.size;
+        wyhash_finish(size, h)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let h = self.h;
+        let size = self.size;
+        WyHash::write(self, bytes);
+        let after = (self.h, self.size);
+    }
+}
+
+/// The random number generator. A contract sees it as its seed.
+#[derive(Clone, Copy)]
+pub struct WyRng {
+    seed: u64,
+}
+
+impl Model for WyRng {
+    ghost Value = { ℕ };
+    ghost WyRng = { λ seed. seed };
+}
+
+impl Default for WyRng {
+    ghost is_default = { λ it. it ≡ 0 };
+
+    #[inline]
+    fn default() -> WyRng {
+        WyRng { seed: 0 }
+    }
+}
+
+impl WyRng {
+    /// The next number.
+    #[inline]
+    pub fn next_u64(&mut self) -> u64
+        ensures { (self.new ≡ specs.rng_step self.old) × (result ≡ specs.rng_value self.old) }
+    {
+        wyrng(&mut self.seed)
+    }
+
+    /// The low half of the next number.
+    #[inline]
+    pub fn next_u32(&mut self) -> u32
+        ensures { (self.new ≡ specs.rng_step self.old) × (result ≡ specs.rng_value self.old % 2 ^ 32) }
+    {
+        (wyrng(&mut self.seed) & 0xffff_ffff) as u32
+    }
+
+    /// Fills the slice with the bytes of the next numbers, the lowest first, as `rand_core` does.
+    #[inline]
+    pub fn fill_bytes(&mut self, dest: &mut [u8])
+        ensures {
+            (dest.new ≡ specs.fill (length dest.old) self.old)
+            × (self.new ≡ specs.steps ((length dest.old + 7) / 8) self.old)
+        }
+    {
+        let n = dest.len();
+        let mut i = 0;
+        while i + 8 <= n {
+            let bytes = self.next_u64().to_le_bytes();
+            put(dest, i, &bytes);
+            i += 8;
+        }
+        if i < n {
+            let bytes = self.next_u64().to_le_bytes();
+            put(dest, i, bytes.split_at(n - i).0);
+        }
+    }
+
+    /// A generator whose seed is these 8 bytes, the lowest first.
+    #[inline]
+    pub fn from_seed(seed: [u8; 8]) -> WyRng
+        ensures { result ≡ specs.word 8 0 seed }
+    {
+        WyRng { seed: read64(&seed, 0) }
+    }
+
+    /// A generator with this seed.
+    #[inline]
+    pub fn seed_from_u64(state: u64) -> WyRng
+        ensures { result ≡ state }
+    {
+        WyRng { seed: state }
+    }
+}

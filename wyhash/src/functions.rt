@@ -1,0 +1,162 @@
+// Copyright 2026 The wyhash-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The free functions of wyhash version 1: the hash of a byte string, and the random number generator.
+
+use core::slice::copy_chunk_at;
+
+pub(crate) const P0: u64 = 0xa076_1d64_78bd_642f;
+pub(crate) const P1: u64 = 0xe703_7ed1_a0b4_28db;
+pub(crate) const P2: u64 = 0x8ebc_6af0_9c88_c6e3;
+pub(crate) const P3: u64 = 0x5899_65cc_7537_4cc3;
+pub(crate) const P4: u64 = 0x1d8e_4e27_c47d_124f;
+pub(crate) const P5: u64 = 0xeb44_acca_b455_d165;
+
+/// The halves of the whole product, joined by xor.
+#[inline(always)]
+pub(crate) const fn wymum(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.mum a b }
+{
+    let (low, high) = a.carrying_mul(b, 0);
+    low ^ high
+}
+
+/// The 8 bytes from `at` on, the lowest first.
+#[inline(always)]
+pub(crate) fn read64(bytes: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length bytes.now }
+    ensures { result ≡ specs.word 8 at bytes.now }
+{
+    u64::from_le_bytes(copy_chunk_at::<u8, 8>(bytes, at))
+}
+
+/// The 4 bytes from `at` on, the lowest first.
+#[inline(always)]
+fn read32(bytes: &[u8], at: usize) -> u64
+    requires { at + 4 ≤ length bytes.now }
+    ensures { (result ≡ specs.word 4 at bytes.now) × (result < 2 ^ 32) }
+{
+    u32::from_le_bytes(copy_chunk_at::<u8, 4>(bytes, at)) as u64
+}
+
+/// The byte at `at`.
+#[inline(always)]
+fn byte(bytes: &[u8], at: usize) -> u64
+    requires { at + 1 ≤ length bytes.now }
+    ensures { (result ≡ specs.word 1 at bytes.now) × (result < 256) }
+{
+    bytes[at] as u64
+}
+
+/// The 4 bytes from `at` on above the 4 after them.
+#[inline(always)]
+fn read64_swapped(bytes: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length bytes.now }
+    ensures { result ≡ specs.swapped at bytes.now }
+{
+    (read32(bytes, at) << 32) + read32(bytes, at + 4)
+}
+
+/// The `n` bytes from `at` on, for `n` from 1 to 8, in the crate's order.
+#[inline(always)]
+fn read_rest(bytes: &[u8], at: usize, n: usize) -> u64
+    requires { (1 ≤ n) × (n ≤ 8) × (at + n ≤ length bytes.now) }
+    ensures { result ≡ specs.rest at n bytes.now }
+{
+    if n == 1 {
+        byte(bytes, at)
+    } else if n == 2 {
+        (byte(bytes, at + 1) << 8) + byte(bytes, at)
+    } else if n == 3 {
+        (byte(bytes, at + 1) << 16) + (byte(bytes, at) << 8) + byte(bytes, at + 2)
+    } else if n == 4 {
+        read32(bytes, at)
+    } else if n == 5 {
+        (read32(bytes, at) << 8) + byte(bytes, at + 4)
+    } else if n == 6 {
+        (read32(bytes, at) << 16) + (byte(bytes, at + 5) << 8) + byte(bytes, at + 4)
+    } else if n == 7 {
+        (read32(bytes, at) << 24) + (byte(bytes, at + 5) << 16) + (byte(bytes, at + 4) << 8) + byte(bytes, at + 6)
+    } else {
+        read64_swapped(bytes, at)
+    }
+}
+
+/// One block of 32 bytes, from `at` on.
+#[inline(always)]
+fn block(bytes: &[u8], at: usize, seed: u64) -> u64
+    requires { at + 32 ≤ length bytes.now }
+    ensures { result ≡ specs.block at bytes.now seed }
+{
+    wymum(
+        seed ^ P0,
+        wymum(read64(bytes, at) ^ P1, read64(bytes, at + 8) ^ P2)
+            ^ wymum(read64(bytes, at + 16) ^ P3, read64(bytes, at + 24) ^ P4),
+    )
+}
+
+/// The `left` bytes after the blocks, from `start` on, for `left` from 1 to 31.
+#[inline(always)]
+fn tail(bytes: &[u8], start: usize, left: usize, seed: u64) -> u64
+    requires { (1 ≤ left) × (left ≤ 31) × (start + left ≡ length bytes.now) }
+    ensures { result ≡ specs.tail start left bytes.now seed }
+{
+    let k = (left - 1) / 8;
+    if k == 0 {
+        wymum(seed, read_rest(bytes, start, left) ^ P1)
+    } else if k == 1 {
+        wymum(read64_swapped(bytes, start) ^ seed, read_rest(bytes, start + 8, left - 8) ^ P2)
+    } else if k == 2 {
+        wymum(read64_swapped(bytes, start) ^ seed, read64_swapped(bytes, start + 8) ^ P2)
+            ^ wymum(seed, read_rest(bytes, start + 16, left - 16) ^ P3)
+    } else {
+        wymum(read64_swapped(bytes, start) ^ seed, read64_swapped(bytes, start + 8) ^ P2)
+            ^ wymum(read64_swapped(bytes, start + 16) ^ seed, read_rest(bytes, start + 24, left - 24) ^ P4)
+    }
+}
+
+/// The seed after every byte: blocks of 32, then the seed xor p0, then the rest.
+#[inline]
+pub(crate) fn wyhash_core(bytes: &[u8], seed: u64) -> u64
+    ensures { result ≡ specs.core bytes.now seed }
+{
+    let len = bytes.len();
+    let mut seed = seed;
+    let mut at = 0;
+    while at + 32 <= len {
+        seed = block(bytes, at, seed);
+        at += 32;
+    }
+    seed ^= P0;
+    let left = len - at;
+    if left != 0 {
+        seed = tail(bytes, at, left, seed);
+    }
+    seed
+}
+
+/// The hash from the number of bytes and the seed after them.
+#[inline(always)]
+pub(crate) fn wyhash_finish(length: u64, seed: u64) -> u64
+    ensures { result ≡ specs.finish length seed }
+{
+    wymum(seed, length ^ P5)
+}
+
+/// The hash of a byte string with a seed.
+#[inline]
+pub fn wyhash(bytes: &[u8], seed: u64) -> u64
+    ensures { result ≡ specs.wyhash bytes.now seed }
+{
+    let seed = wyhash_core(bytes, seed);
+    wyhash_finish(bytes.len() as u64, seed)
+}
+
+/// The next random number. The seed moves on by p0.
+#[inline]
+pub fn wyrng(seed: &mut u64) -> u64
+    ensures { (seed.new ≡ specs.rng_step seed.old) × (result ≡ specs.rng_value seed.old) }
+{
+    *seed = seed.wrapping_add(P0);
+    wymum(*seed ^ P1, *seed)
+}

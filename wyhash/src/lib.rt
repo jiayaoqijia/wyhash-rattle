@@ -1,0 +1,14 @@
+// Copyright 2026 The wyhash-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! wyhash version 1, with the interface of the Rust crate `wyhash`: a fast hash of byte strings for hash maps, and a
+//! fast random number generator. Neither is meant to resist an attacker.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod functions;
+mod traits;
+
+pub use functions::{wyhash, wyrng};
+pub use traits::{WyHash, WyHasherBuilder, WyRng};

@@ -1,0 +1,15 @@
+{
+  "name": "wyhash-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use wyhash-rattle, the fast hash wyhash version 1 (the crate wyhash 0.6.0) with proofs, for Rattle: hash byte strings, hash map keys and draw fast random numbers.",
+  "plugins": [
+    {
+      "name": "wyhash-rattle",
+      "source": "./",
+      "description": "Use wyhash-rattle, the fast hash wyhash version 1 (the crate wyhash 0.6.0) with proofs, for Rattle: hash byte strings, hash map keys and draw fast random numbers."
+    }
+  ]
+}
